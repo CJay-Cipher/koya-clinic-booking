@@ -9,6 +9,9 @@ import EmptyState, { Alert } from "./EmptyState.jsx";
 import { PageLoader } from "./Spinner.jsx";
 import { CalendarIcon, AlertIcon, LockIcon, PlusIcon, PencilIcon, TrashIcon, UserIcon } from "./Icons.jsx";
 import ConfirmModal from "./ConfirmModal.jsx";
+import StaffBookingForm from "./StaffBookingForm.jsx";
+import NewAppointment from "./NewAppointment.jsx";
+import RefChip from "./RefChip.jsx";
 
 const STORAGE_KEY = "koya_admin_key";
 const readKey = () => {
@@ -44,7 +47,7 @@ const BASE_DURATIONS = [15, 30, 45, 60, 90];
 const withExtra = (list, v) => (list.includes(v) ? list : [...list, v].sort((a, b) => (a < b ? -1 : 1)));
 
 // ---- Gate: asks for the admin key -------------------------------------------
-function AdminGate({ onUnlock, message }) {
+function AdminGate({ onUnlock, message, subtitle }) {
   const [key, setKey] = useState("");
   const [error, setError] = useState(message || null);
   const [loading, setLoading] = useState(false);
@@ -80,7 +83,7 @@ function AdminGate({ onUnlock, message }) {
         <LockIcon size={22} />
       </span>
       <h2 className="font-serif text-2xl text-ink">Staff access</h2>
-      <p className="mt-1.5 text-sm text-ink/60">Enter the admin key to manage appointment slots.</p>
+      <p className="mt-1.5 text-sm text-ink/60">{subtitle || "Enter the admin key to manage appointments and slots."}</p>
       <form onSubmit={submit} noValidate className="mt-6 space-y-3 text-left">
         <Field
           type="password"
@@ -170,7 +173,7 @@ function SlotForm({ initial, submitLabel, onSubmit, onCancel }) {
 }
 
 // ---- One slot row ------------------------------------------------------------
-function SlotRow({ slot, editing, onEdit, onCancelEdit, onSave, onAskDelete }) {
+function SlotRow({ slot, editing, booking, onEdit, onCancelEdit, onSave, onAskDelete, onBook, onCancelBook, onBooked }) {
   const past = new Date(slot.start).getTime() <= Date.now();
   const status = past ? "Past" : slot.available ? "Open" : "Booked";
   const chip = {
@@ -189,13 +192,19 @@ function SlotRow({ slot, editing, onEdit, onCancelEdit, onSave, onAskDelete }) {
   }
 
   return (
-    <li className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4">
+    <li>
+      <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4">
       <div className="min-w-0 flex-1">
         <p className="truncate font-medium text-ink">{slot.provider}</p>
         <p className="mt-0.5 whitespace-nowrap text-sm tabular-nums text-ink/60">{timeRange(slot.start, slot.end)}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
         <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${chip}`}>{status}</span>
+        {status === "Open" && (
+          <Button size="sm" variant={booking ? "ghost" : "outline"} onClick={booking ? onCancelBook : onBook} aria-expanded={booking}>
+            <UserIcon size={15} /> {booking ? "Close" : "Book for patient"}
+          </Button>
+        )}
         <Button size="sm" variant="ghost" onClick={onEdit} disabled={locked} title={locked ? "Has a confirmed booking" : "Edit slot"}>
           <PencilIcon size={15} /> Edit
         </Button>
@@ -203,6 +212,8 @@ function SlotRow({ slot, editing, onEdit, onCancelEdit, onSave, onAskDelete }) {
           <TrashIcon size={15} /> Delete
         </Button>
       </div>
+      </div>
+      {booking && <StaffBookingForm slot={slot} onBooked={onBooked} onCancel={onCancelBook} />}
     </li>
   );
 }
@@ -220,6 +231,10 @@ export default function AdminPanel() {
   const [provider, setProvider] = useState("");
   const [busyId, setBusyId] = useState(null);
   const [actionError, setActionError] = useState(null);
+  const [bookingId, setBookingId] = useState(null); // slot currently open in the "book for patient" form
+  const [notice, setNotice] = useState(null); // { name, id } after a staff booking succeeds
+  // Opened straight away when staff arrive from the main page via /admin?new=1
+  const [newAppt, setNewAppt] = useState(() => new URLSearchParams(window.location.search).get("new") === "1");
 
   const load = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
@@ -255,13 +270,28 @@ export default function AdminPanel() {
   }, [slots, activeProvider]);
   const visibleCount = groups.reduce((n, g) => n + g.slots.length, 0);
 
+  function closeNewAppt() {
+    setNewAppt(false);
+    if (window.location.search) window.history.replaceState(null, "", window.location.pathname);
+  }
+  function openNewAppt() {
+    setNewAppt(true);
+    setCreating(false);
+    setEditingId(null);
+    setBookingId(null);
+    setNotice(null);
+  }
+
   function lock(message) {
+    closeNewAppt();
     writeKey("");
     setAdminKey("");
     setGateMsg(message || null);
     setCreating(false);
     setEditingId(null);
     setDeleteTarget(null);
+    setBookingId(null);
+    setNotice(null);
   }
   function unlock(key) {
     writeKey(key);
@@ -298,6 +328,23 @@ export default function AdminPanel() {
     });
   }
 
+  async function handleStaffBooked(booking) {
+    // booking === null means the slot was just taken: keep the form open so its error stays visible.
+    if (booking) {
+      setBookingId(null);
+      setNotice({ name: booking.name, id: booking.id });
+    }
+    await load({ silent: true });
+  }
+
+  async function handleNewBooked(booking) {
+    if (booking) {
+      closeNewAppt();
+      setNotice({ name: booking.name, id: booking.id });
+    }
+    await load({ silent: true });
+  }
+
   async function handleDelete() {
     if (!deleteTarget) return;
     setBusyId(deleteTarget.id);
@@ -318,32 +365,53 @@ export default function AdminPanel() {
     }
   }
 
-  if (!adminKey) return <AdminGate onUnlock={unlock} message={gateMsg} />;
+  if (!adminKey) return <AdminGate onUnlock={unlock} message={gateMsg} subtitle={newAppt ? "Enter the admin key to book an appointment for a patient." : undefined} />;
 
   return (
     <section className="sm:pb-16 pb-12">
       <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="font-serif text-2xl sm:text-4xl text-ink">Manage slots</h2>
-          <p className="mt-1.5 sm:text-lg text-[14px] text-ink/60">Add, edit or remove appointment slots. Booked slots are locked.</p>
+          <h2 className="font-serif text-2xl sm:text-4xl text-ink">Staff area</h2>
+          <p className="mt-1.5 sm:text-lg text-[14px] text-ink/60">Book appointments for patients, or add, edit and remove slots. Booked slots are locked.</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" size="sm" onClick={() => lock()}>
             <LockIcon size={15} /> Lock
           </Button>
           {!creating && (
             <Button
               size="sm"
+              variant="outline"
               onClick={() => {
                 setCreating(true);
                 setEditingId(null);
+                setNewAppt(false);
               }}
             >
               <PlusIcon size={16} /> New slot
             </Button>
           )}
+          {!newAppt && (
+            <Button size="sm" onClick={openNewAppt}>
+              <CalendarIcon size={16} /> New appointment
+            </Button>
+          )}
         </div>
       </div>
+
+      {notice && (
+        <div role="status" className="mb-6 flex flex-wrap items-center gap-3 rounded-xl border border-primary/25 bg-primary-light/60 px-4 py-3 text-sm text-primary-dark animate-fade-up">
+          <span>
+            Booked <span className="font-medium">{notice.name}</span>. Reference:
+          </span>
+          <RefChip id={notice.id} />
+          <button type="button" className="ml-auto text-xs underline underline-offset-2" onClick={() => setNotice(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {newAppt && <NewAppointment slots={slots} loading={loading} onBooked={handleNewBooked} onClose={closeNewAppt} onRefresh={() => load({ silent: true })} />}
 
       {creating && (
         <div className="relative z-20 mb-8 animate-fade-up rounded-2xl border border-line bg-white/70 p-5 shadow-soft">
@@ -405,8 +473,17 @@ export default function AdminPanel() {
                     key={slot.id}
                     slot={slot}
                     editing={editingId === slot.id}
+                    booking={bookingId === slot.id}
+                    onBook={() => {
+                      setBookingId(slot.id);
+                      setEditingId(null);
+                      setCreating(false);
+                    }}
+                    onCancelBook={() => setBookingId(null)}
+                    onBooked={handleStaffBooked}
                     onEdit={() => {
                       setEditingId(slot.id);
+                      setBookingId(null);
                       setCreating(false);
                     }}
                     onCancelEdit={() => setEditingId(null)}

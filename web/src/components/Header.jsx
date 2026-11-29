@@ -1,3 +1,5 @@
+import { LockIcon } from "./Icons.jsx";
+
 function NavButton({ active, onClick, children }) {
   return (
     <button
@@ -10,7 +12,7 @@ function NavButton({ active, onClick, children }) {
   );
 }
 
-export default function Header({ view, onNavigate }) {
+export default function Header({ view, onNavigate, onStaff }) {
   return (
     <header className="sticky top-0 z-20 border-b border-line/70 bg-paper/80 backdrop-blur">
       <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 sm:px-5 xs:px-4 px-[14px] py-3.5">
@@ -27,6 +29,16 @@ export default function Header({ view, onNavigate }) {
             <span className="xs:hidden">Find</span>
             <span className="hidden xs:inline">Find a booking</span>
           </NavButton>
+          {view !== "admin" && (
+            <button
+              type="button"
+              onClick={onStaff}
+              className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-primary/30 px-2.5 py-1.5 text-sm font-medium text-primary-dark transition hover:border-primary hover:bg-primary hover:text-paper xs:px-3.5"
+            >
+              <LockIcon size={13} className="hidden xs:block" />
+              Staff
+            </button>
+          )}
         </nav>
       </div>
     </header>

@@ -54,9 +54,9 @@ export default function App() {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  function navigate(next) {
-    const path = next === "admin" ? "/admin" : "/";
-    if (window.location.pathname !== path) {
+  function navigate(next, { newAppointment = false } = {}) {
+    const path = next === "admin" ? (newAppointment ? "/admin?new=1" : "/admin") : "/";
+    if (window.location.pathname + window.location.search !== path) {
       window.history.pushState(null, "", path);
     }
     setView(next);
@@ -95,7 +95,7 @@ export default function App() {
         className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-80 bg-[radial-gradient(60%_60%_at_50%_0%,rgb(var(--color-primary)/0.09),transparent)]"
         aria-hidden="true"
       />
-      <Header view={view} onNavigate={navigate} />
+      <Header view={view} onNavigate={navigate} onStaff={() => navigate("admin", { newAppointment: true })} />
 
       <main className="mx-auto w-full max-w-3xl flex-1 sm:px-5 xs:px-4 px-[14px] sm:py-10 py-6">
         <div key={view} className="animate-fade-up">
@@ -110,6 +110,13 @@ export default function App() {
                 <p className="sm:mt-3 mt-1.5 max-w-md sm:text-lg text-[14px] text-ink/65">
                   Pick an open slot below and confirm with your name and email. You'll get a booking reference right away.
                 </p>
+                <button
+                  type="button"
+                  onClick={() => navigate("admin", { newAppointment: true })}
+                  className="mt-3 inline-flex items-center gap-1.5 text-sm text-primary underline-offset-4 transition hover:text-primary-dark hover:underline"
+                >
+                  Clinic staff? Book for a patient <span aria-hidden="true">→</span>
+                </button>
               </div>
 
               {confirmation && (

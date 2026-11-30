@@ -211,6 +211,31 @@ async function main() {
   const emailCaseInsensitive = await call("GET", "/bookings?email=PAGER@EXAMPLE.COM", { headers: { "X-API-Key": KEY } });
   check("email match is case-insensitive", emailCaseInsensitive.json.bookings.length > 0);
 
+  // Scoped views: ordered by appointment time, upcoming soonest-first, past most-recent-first.
+  const H = { headers: { "X-API-Key": KEY } };
+  await pool.query("UPDATE bookings SET status = 'cancelled' WHERE id IN ('pg_3', 'pg_7')");
+  const upIds = [];
+  let upCursor = null;
+  do {
+    const r = await call("GET", `/bookings?email=pager@example.com&scope=upcoming&limit=4${upCursor ? `&cursor=${encodeURIComponent(upCursor)}` : ""}`, H);
+    upIds.push(...r.json.bookings.map((b) => b.id));
+    upCursor = r.json.next_cursor;
+  } while (upCursor);
+  check(
+    "scope=upcoming: confirmed only, soonest first, across pages",
+    JSON.stringify(upIds) === JSON.stringify(["pg_0", "pg_1", "pg_2", "pg_4", "pg_5", "pg_6", "pg_8", "pg_9", "pg_10", "pg_11"]),
+    upIds,
+  );
+  const pastPage1 = await call("GET", "/bookings?email=pager@example.com&scope=past&limit=1", H);
+  const pastPage2 = await call("GET", `/bookings?email=pager@example.com&scope=past&limit=1&cursor=${encodeURIComponent(pastPage1.json.next_cursor)}`, H);
+  check(
+    "scope=past: cancelled included, most recent first, paginated",
+    pastPage1.json.bookings[0]?.id === "pg_7" && pastPage2.json.bookings[0]?.id === "pg_3" && pastPage2.json.next_cursor === null,
+    [pastPage1.json, pastPage2.json],
+  );
+  const badScope = await call("GET", "/bookings?email=pager@example.com&scope=soon", H);
+  check("unknown scope -> 400", badScope.status === 400, badScope.json);
+
   console.log("\n--- Level 5: rate limiting ---");
   await call("POST", "/reset", {
     headers: { "X-API-Key": KEY },

@@ -8,9 +8,10 @@ import { Alert } from "./EmptyState.jsx";
 import { PageLoader } from "./Spinner.jsx";
 import { UserIcon, MailIcon, CheckIcon, CalendarIcon } from "./Icons.jsx";
 
-// Staff flow: 1) patient details  2) pick provider, day and time  3) review and confirm.
+// Staff flow: 1) pick provider, day and time  2) patient details  3) review and confirm.
+// Time comes first so staff never type patient details when nothing is open.
 // It books through the same endpoint patients use, so every booking rule still applies.
-const STEPS = ["Patient", "Time", "Confirm"];
+const STEPS = ["Time", "Patient", "Confirm"];
 const weekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 const dayMonthFmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
 const longDayFmt = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
@@ -95,7 +96,7 @@ export default function NewAppointment({ slots, loading, onBooked, onClose, onRe
     setFieldErrors(errors);
     if (Object.keys(errors).length === 0) {
       setError(null);
-      setStep(1);
+      setStep(2);
     }
   }
 
@@ -109,7 +110,7 @@ export default function NewAppointment({ slots, loading, onBooked, onClose, onRe
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setSlotId(null);
-        setStep(1);
+        setStep(0);
         setError("That slot was just taken. Please pick another time.");
         onRefresh();
       } else if (err instanceof ApiError) {
@@ -139,40 +140,6 @@ export default function NewAppointment({ slots, loading, onBooked, onClose, onRe
       <Stepper step={step} />
 
       {step === 0 && (
-        <form
-          noValidate
-          onSubmit={(e) => {
-            e.preventDefault();
-            nextFromPatient();
-          }}
-        >
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Patient name" icon={<UserIcon size={18} />} value={name} onChange={(e) => {
-                setName(e.target.value);
-                setFieldErrors((f) => ({ ...f, name: undefined }));
-              }} placeholder="Ada Obi" autoComplete="off" error={fieldErrors.name} />
-            <Field
-              label="Patient email"
-              type="email"
-              icon={<MailIcon size={18} />}
-              value={email}
-              onChange={(e) => {
-                setEmail(e.target.value);
-                setFieldErrors((f) => ({ ...f, email: undefined }));
-              }}
-              placeholder="ada@example.com"
-              autoComplete="off"
-              error={fieldErrors.email}
-              hint="The booking reference is tied to this email."
-            />
-          </div>
-          <div className="mt-6 flex justify-end">
-            <Button type="submit">Continue</Button>
-          </div>
-        </form>
-      )}
-
-      {step === 1 && (
         <div>
           {error && (
             <div className="mb-4">
@@ -195,7 +162,7 @@ export default function NewAppointment({ slots, loading, onBooked, onClose, onRe
           ) : (
             <>
               <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-sm text-ink/60">Choose a day and time for {name.trim() || "the patient"}.</p>
+                <p className="text-sm text-ink/60">Choose a day and time for the appointment.</p>
                 <Select ariaLabel="Filter by provider" icon={<UserIcon size={16} />} value={activeProvider} onChange={setProvider} options={providerOptions} align="right" className="w-full sm:w-52" />
               </div>
 
@@ -244,15 +211,54 @@ export default function NewAppointment({ slots, loading, onBooked, onClose, onRe
             </>
           )}
 
-          <div className="mt-6 flex items-center justify-between gap-3">
-            <Button variant="ghost" onClick={() => setStep(0)}>
-              Back
-            </Button>
-            <Button onClick={() => setStep(2)} disabled={!selected}>
+          <div className="mt-6 flex justify-end">
+            <Button onClick={() => setStep(1)} disabled={!selected}>
               Continue
             </Button>
           </div>
         </div>
+      )}
+
+      {step === 1 && (
+        <form
+          noValidate
+          onSubmit={(e) => {
+            e.preventDefault();
+            nextFromPatient();
+          }}
+        >
+          {selected && (
+            <p className="mb-4 rounded-xl bg-primary-light/60 px-3.5 py-2.5 text-sm text-ink/70">
+              Selected: <span className="font-medium text-ink">{longDayFmt.format(new Date(selected.start))}, {timeRange(selected.start, selected.end)}</span> with {selected.provider}
+            </p>
+          )}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Patient name" icon={<UserIcon size={18} />} value={name} onChange={(e) => {
+                setName(e.target.value);
+                setFieldErrors((f) => ({ ...f, name: undefined }));
+              }} placeholder="Ada Obi" autoComplete="off" error={fieldErrors.name} />
+            <Field
+              label="Patient email"
+              type="email"
+              icon={<MailIcon size={18} />}
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                setFieldErrors((f) => ({ ...f, email: undefined }));
+              }}
+              placeholder="ada@example.com"
+              autoComplete="off"
+              error={fieldErrors.email}
+              hint="The booking reference is tied to this email."
+            />
+          </div>
+          <div className="mt-6 flex items-center justify-between gap-3">
+            <Button variant="ghost" onClick={() => setStep(0)}>
+              Back
+            </Button>
+            <Button type="submit">Continue</Button>
+          </div>
+        </form>
       )}
 
       {step === 2 && selected && (

@@ -51,9 +51,11 @@ export const api = {
 
   cancelBooking: (id) => request(`/bookings/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
-  listBookings: (email, { limit = 10, cursor } = {}) => {
+  // scope: 'upcoming' (soonest first) | 'past' (most recent first) | undefined (booking order)
+  listBookings: (email, { limit = 10, cursor, scope } = {}) => {
     const params = new URLSearchParams({ email, limit: String(limit) });
     if (cursor) params.set("cursor", cursor);
+    if (scope) params.set("scope", scope);
     return request(`/bookings?${params.toString()}`);
   },
 

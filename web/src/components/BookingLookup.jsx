@@ -8,6 +8,10 @@ import ConfirmModal from "./ConfirmModal.jsx";
 import EmptyState, { Alert } from "./EmptyState.jsx";
 import { PageLoader } from "./Spinner.jsx";
 import { MailIcon, SearchIcon, HashIcon, CalendarIcon } from "./Icons.jsx";
+import { SectionHeading, ShowMore } from "./ListControls.jsx";
+
+const PAGE_SIZE = 10;
+const EMPTY_LIST = { items: [], cursor: null };
 
 // Shared cancel flow for both tabs: pick a booking, confirm in a modal, call the API.
 function useCancel(onDone) {
@@ -96,25 +100,29 @@ function Tabs({ value, onChange }) {
   );
 }
 
-function StatusBadge({ status }) {
-  const ok = status === "confirmed";
+function StatusBadge({ status, past }) {
+  const label = status === "confirmed" && past ? "completed" : status;
+  const ok = label === "confirmed";
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium capitalize ${
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium capitalize ${
         ok ? "bg-primary-light text-primary-dark" : "bg-ink/5 text-ink/60"
       }`}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${ok ? "bg-primary" : "bg-ink/30"}`} />
-      {status}
+      {label}
     </span>
   );
 }
 
 function BookingCard({ booking, slot, onCancel }) {
   const cancelled = booking.status === "cancelled";
+  // An appointment that has already started can't sensibly be cancelled from here.
+  const past = slot ? new Date(slot.start).getTime() <= Date.now() : false;
+  const dim = cancelled || past;
   return (
-    <li className={`overflow-hidden rounded-2xl border bg-white shadow-soft ${cancelled ? "border-line/70 opacity-80" : "border-line"}`}>
-      <div className="flex items-start justify-between gap-4 p-5">
+    <li className={`overflow-hidden rounded-2xl border bg-white shadow-soft ${dim ? "border-line/70 opacity-80" : "border-line"}`}>
+      <div className="flex items-start justify-between gap-3 p-4 sm:gap-4 sm:p-5">
         <div className="flex min-w-0 items-start gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary-light text-xs font-semibold text-primary-dark">
             {slot ? initials(slot.provider) : "•"}
@@ -124,7 +132,7 @@ function BookingCard({ booking, slot, onCancel }) {
             {slot && <p className="mt-0.5 text-sm text-ink/65">{fullTimestamp(slot.start)}</p>}
           </div>
         </div>
-        <StatusBadge status={booking.status} />
+        <StatusBadge status={booking.status} past={past} />
       </div>
 
       {/* Tear line, like the perforation on a paper appointment slip */}
@@ -133,7 +141,7 @@ function BookingCard({ booking, slot, onCancel }) {
         <span className="absolute -right-2 -top-2 h-4 w-4 rounded-full bg-paper" aria-hidden="true" />
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-4 p-5 pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 p-4 pt-4 sm:p-5 sm:pt-4">
         <dl className="flex flex-wrap items-center gap-x-8 gap-y-3 text-sm">
           <div>
             <dt className="text-ink/50">Booked for</dt>
@@ -150,8 +158,8 @@ function BookingCard({ booking, slot, onCancel }) {
             <dd className="text-ink">{fullTimestamp(booking.created_at)}</dd>
           </div>
         </dl>
-        {!cancelled && (
-          <Button size="sm" variant="danger" onClick={() => onCancel(booking)}>
+        {!cancelled && !past && (
+          <Button size="sm" variant="danger" onClick={() => onCancel(booking)} className="w-full xs:w-auto">
             Cancel booking
           </Button>
         )}
@@ -235,15 +243,22 @@ function ByEmailPanel({ onCancelled, slotsById }) {
   const [email, setEmail] = useState("");
   const [emailError, setEmailError] = useState(null);
   const [searchedEmail, setSearchedEmail] = useState("");
-  const [bookings, setBookings] = useState([]);
-  const [cursor, setCursor] = useState(null);
+  // Two independently paginated lists, each ordered by appointment time on the server.
+  const [upcoming, setUpcoming] = useState(EMPTY_LIST);
+  const [past, setPast] = useState(EMPTY_LIST);
   const [searched, setSearched] = useState(false);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [moreLoading, setMoreLoading] = useState(false);
+  const [moreLoading, setMoreLoading] = useState(null); // 'upcoming' | 'past' | null
+  const startOf = (b) => (slotsById[b.slot_id] ? new Date(slotsById[b.slot_id].start).getTime() : Infinity);
 
   const cancel = useCancel((updated) => {
-    setBookings((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+    // A cancelled booking moves out of Upcoming into "Past & cancelled" (most recent first).
+    setUpcoming((prev) => ({ ...prev, items: prev.items.filter((b) => b.id !== updated.id) }));
+    setPast((prev) => {
+      const rest = prev.items.filter((b) => b.id !== updated.id);
+      return { ...prev, items: [...rest, updated].sort((a, b) => startOf(b) - startOf(a)) };
+    });
     if (onCancelled) onCancelled(updated);
   });
 
@@ -257,13 +272,16 @@ function ByEmailPanel({ onCancelled, slotsById }) {
     setLoading(true);
     setError(null);
     setSearched(true);
-    setBookings([]);
-    setCursor(null);
+    setUpcoming(EMPTY_LIST);
+    setPast(EMPTY_LIST);
     setSearchedEmail(email.trim());
     try {
-      const page = await api.listBookings(email.trim());
-      setBookings(page.bookings);
-      setCursor(page.next_cursor);
+      const [up, old] = await Promise.all([
+        api.listBookings(email.trim(), { scope: "upcoming", limit: PAGE_SIZE }),
+        api.listBookings(email.trim(), { scope: "past", limit: PAGE_SIZE }),
+      ]);
+      setUpcoming({ items: up.bookings, cursor: up.next_cursor });
+      setPast({ items: old.bookings, cursor: old.next_cursor });
     } catch (err) {
       setError(err.message || "Could not load bookings.");
     } finally {
@@ -271,18 +289,24 @@ function ByEmailPanel({ onCancelled, slotsById }) {
     }
   }
 
-  async function loadMore() {
-    setMoreLoading(true);
+  async function loadMore(scope) {
+    const [list, setList] = scope === "upcoming" ? [upcoming, setUpcoming] : [past, setPast];
+    setMoreLoading(scope);
     try {
-      const page = await api.listBookings(searchedEmail, { cursor });
-      setBookings((prev) => [...prev, ...page.bookings]);
-      setCursor(page.next_cursor);
+      const page = await api.listBookings(searchedEmail, { scope, cursor: list.cursor, limit: PAGE_SIZE });
+      setList((prev) => {
+        const seen = new Set(prev.items.map((b) => b.id));
+        return { items: [...prev.items, ...page.bookings.filter((b) => !seen.has(b.id))], cursor: page.next_cursor };
+      });
     } catch (err) {
       setError(err.message || "Could not load more bookings.");
     } finally {
-      setMoreLoading(false);
+      setMoreLoading(null);
     }
   }
+
+  const total = upcoming.items.length + past.items.length;
+  const countLabel = (list) => `${list.items.length}${list.cursor ? "+" : ""}`;
 
   return (
     <div className="mt-6">
@@ -313,27 +337,42 @@ function ByEmailPanel({ onCancelled, slotsById }) {
           </EmptyState>
         )}
 
-        {searched && !loading && !error && bookings.length === 0 && (
+        {searched && !loading && !error && total === 0 && (
           <EmptyState icon={<SearchIcon size={22} />} title="No bookings found">
             We couldn't find any bookings for {searchedEmail}. Check the spelling or try another email.
           </EmptyState>
         )}
 
-        {bookings.length > 0 && (
-          <>
-            <ul className="space-y-4">
-              {bookings.map((b) => (
-                <BookingCard key={b.id} booking={b} slot={slotsById[b.slot_id]} onCancel={cancel.ask} />
-              ))}
-            </ul>
-            {cursor && (
-              <div className="mt-4 flex justify-center">
-                <Button variant="outline" onClick={loadMore} loading={moreLoading} loadingText="Loading…">
-                  Load more
-                </Button>
-              </div>
+        {!loading && total > 0 && (
+          <div className="space-y-10">
+            <section aria-label="Upcoming appointments">
+              <SectionHeading title="Upcoming" count={countLabel(upcoming)} hint="Your next appointment is at the top." />
+              {upcoming.items.length === 0 ? (
+                <p className="rounded-2xl border border-dashed border-line bg-white/50 px-5 py-6 text-center text-sm text-ink/55">
+                  No upcoming appointments for <span className="break-all text-ink/75">{searchedEmail}</span>.
+                </p>
+              ) : (
+                <ul className="space-y-4">
+                  {upcoming.items.map((b) => (
+                    <BookingCard key={b.id} booking={b} slot={slotsById[b.slot_id]} onCancel={cancel.ask} />
+                  ))}
+                </ul>
+              )}
+              {upcoming.cursor && <ShowMore label="Load more" onMore={() => loadMore("upcoming")} loading={moreLoading === "upcoming"} />}
+            </section>
+
+            {past.items.length > 0 && (
+              <section aria-label="Past and cancelled appointments">
+                <SectionHeading title="Past & cancelled" tone="muted" count={countLabel(past)} hint="Most recent first." />
+                <ul className="space-y-4">
+                  {past.items.map((b) => (
+                    <BookingCard key={b.id} booking={b} slot={slotsById[b.slot_id]} onCancel={cancel.ask} />
+                  ))}
+                </ul>
+                {past.cursor && <ShowMore label="Show older" onMore={() => loadMore("past")} loading={moreLoading === "past"} />}
+              </section>
             )}
-          </>
+          </div>
         )}
       </div>
 

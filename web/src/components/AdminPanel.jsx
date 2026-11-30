@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api.js";
-import { dayHeading, dayKey, timeRange, localDate, localTime, durationMinutes, toIso, ymd } from "../format.js";
+import { dayHeading, timeRange, localDate, localTime, durationMinutes, toIso, ymd } from "../format.js";
+import { useNow, splitByTime, groupByDay, DAYS_PER_PAGE, PAST_PER_PAGE } from "../schedule.js";
+import { DayHeading, ShowMore, SectionHeading, Disclosure } from "./ListControls.jsx";
 import Button from "./Button.jsx";
 import Field from "./Field.jsx";
 import Select from "./Select.jsx";
@@ -173,13 +175,13 @@ function SlotForm({ initial, submitLabel, onSubmit, onCancel }) {
 }
 
 // ---- One slot row ------------------------------------------------------------
-function SlotRow({ slot, editing, booking, onEdit, onCancelEdit, onSave, onAskDelete, onBook, onCancelBook, onBooked }) {
-  const past = new Date(slot.start).getTime() <= Date.now();
-  const status = past ? "Past" : slot.available ? "Open" : "Booked";
+function SlotRow({ slot, past, editing, booking, onEdit, onCancelEdit, onSave, onAskDelete, onBook, onCancelBook, onBooked }) {
+  const status = past ? (slot.available ? "Unfilled" : "Was booked") : slot.available ? "Open" : "Booked";
   const chip = {
     Open: "bg-primary-light text-primary-dark",
     Booked: "bg-accent/15 text-accent-dark",
-    Past: "bg-ink/5 text-ink/50",
+    "Was booked": "bg-ink/10 text-ink/65",
+    Unfilled: "bg-ink/5 text-ink/45",
   }[status];
   const locked = !slot.available;
 
@@ -195,8 +197,8 @@ function SlotRow({ slot, editing, booking, onEdit, onCancelEdit, onSave, onAskDe
     <li>
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4">
       <div className="min-w-0 flex-1">
-        <p className="truncate font-medium text-ink">{slot.provider}</p>
-        <p className="mt-0.5 whitespace-nowrap text-sm tabular-nums text-ink/60">{timeRange(slot.start, slot.end)}</p>
+        <p className={`truncate font-medium ${past ? "text-ink/70" : "text-ink"}`}>{slot.provider}</p>
+        <p className={`mt-0.5 whitespace-nowrap text-sm tabular-nums ${past ? "text-ink/45" : "text-ink/60"}`}>{timeRange(slot.start, slot.end)}</p>
       </div>
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
         <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${chip}`}>{status}</span>
@@ -205,9 +207,12 @@ function SlotRow({ slot, editing, booking, onEdit, onCancelEdit, onSave, onAskDe
             <UserIcon size={15} /> {booking ? "Close" : "Book for patient"}
           </Button>
         )}
-        <Button size="sm" variant="ghost" onClick={onEdit} disabled={locked} title={locked ? "Has a confirmed booking" : "Edit slot"}>
-          <PencilIcon size={15} /> Edit
-        </Button>
+        {/* A slot that has already started can't be moved, only cleaned up. */}
+        {!past && (
+          <Button size="sm" variant="ghost" onClick={onEdit} disabled={locked} title={locked ? "Has a confirmed booking" : "Edit slot"}>
+            <PencilIcon size={15} /> Edit
+          </Button>
+        )}
         <Button size="sm" variant="ghost" onClick={onAskDelete} disabled={locked} title={locked ? "Has a confirmed booking" : "Delete slot"}>
           <TrashIcon size={15} /> Delete
         </Button>
@@ -258,17 +263,25 @@ export default function AdminPanel() {
   const activeProvider = providers.includes(provider) ? provider : "";
   const providerOptions = [{ value: "", label: "All providers" }, ...providers.map((p) => ({ value: p, label: p }))];
 
-  const groups = useMemo(() => {
-    const map = new Map();
-    for (const slot of slots) {
-      if (activeProvider && slot.provider !== activeProvider) continue;
-      const key = dayKey(slot.start);
-      if (!map.has(key)) map.set(key, { heading: dayHeading(slot.start), slots: [] });
-      map.get(key).slots.push(slot);
-    }
-    return [...map.values()];
-  }, [slots, activeProvider]);
-  const visibleCount = groups.reduce((n, g) => n + g.slots.length, 0);
+  // Upcoming first (soonest at the top), past in its own folded section (most recent first).
+  const now = useNow();
+  const { upcoming, past } = useMemo(
+    () => splitByTime(activeProvider ? slots.filter((s) => s.provider === activeProvider) : slots, now),
+    [slots, activeProvider, now],
+  );
+  const upcomingGroups = useMemo(() => groupByDay(upcoming), [upcoming]);
+  const [dayLimit, setDayLimit] = useState(DAYS_PER_PAGE);
+  const [pastLimit, setPastLimit] = useState(PAST_PER_PAGE);
+  const [showPast, setShowPast] = useState(false);
+  const pastGroups = useMemo(() => groupByDay(past.slice(0, pastLimit)), [past, pastLimit]);
+  const visibleUpcomingGroups = upcomingGroups.slice(0, dayLimit);
+  const totalCount = upcoming.length + past.length;
+
+  // Changing the provider filter starts each section again from its first page.
+  useEffect(() => {
+    setDayLimit(DAYS_PER_PAGE);
+    setPastLimit(PAST_PER_PAGE);
+  }, [activeProvider]);
 
   function closeNewAppt() {
     setNewAppt(false);
@@ -365,6 +378,48 @@ export default function AdminPanel() {
     }
   }
 
+  function renderGroups(groups, { past: isPast }) {
+    return (
+      <div className="space-y-6 sm:space-y-8">
+        {groups.map((group) => (
+          <div key={group.key}>
+            <DayHeading as="h4" iso={group.slots[0].start} heading={group.heading} muted={isPast} />
+            {/* No overflow-hidden here: the edit form's dropdowns must not be clipped. */}
+            <ul className={`divide-y divide-line rounded-2xl border border-line shadow-soft ${isPast ? "bg-white/40" : "bg-white/60"}`}>
+              {group.slots.map((slot) => (
+                <SlotRow
+                  key={slot.id}
+                  slot={slot}
+                  past={isPast}
+                  editing={!isPast && editingId === slot.id}
+                  booking={!isPast && bookingId === slot.id}
+                  onBook={() => {
+                    setBookingId(slot.id);
+                    setEditingId(null);
+                    setCreating(false);
+                  }}
+                  onCancelBook={() => setBookingId(null)}
+                  onBooked={handleStaffBooked}
+                  onEdit={() => {
+                    setEditingId(slot.id);
+                    setBookingId(null);
+                    setCreating(false);
+                  }}
+                  onCancelEdit={() => setEditingId(null)}
+                  onSave={(payload) => handleUpdate(slot.id, payload)}
+                  onAskDelete={() => {
+                    setActionError(null);
+                    setDeleteTarget(slot);
+                  }}
+                />
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   if (!adminKey) return <AdminGate onUnlock={unlock} message={gateMsg} subtitle={newAppt ? "Enter the admin key to book an appointment for a patient." : undefined} />;
 
   return (
@@ -422,8 +477,10 @@ export default function AdminPanel() {
 
       {!loading && !error && slots.length > 0 && (
         <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-ink/55">
-            {visibleCount} {visibleCount === 1 ? "slot" : "slots"}
+          <p className="text-sm text-ink/55 tabular-nums">
+            <span className="font-medium text-ink/75">{upcoming.length}</span> upcoming
+            <span className="mx-1.5 text-ink/25">·</span>
+            {past.length} past
             {activeProvider ? ` for ${activeProvider}` : ""}
           </p>
           <Select
@@ -455,48 +512,69 @@ export default function AdminPanel() {
         </EmptyState>
       )}
 
-      {!loading && !error && groups.length === 0 && !creating && (
+      {!loading && !error && totalCount === 0 && !creating && (
         <EmptyState icon={<CalendarIcon size={22} />} title="No slots yet" action={<Button onClick={() => setCreating(true)}>Add the first slot</Button>}>
           Patients will see slots here once you create them.
         </EmptyState>
       )}
 
-      {!loading && !error && groups.length > 0 && (
-        <div className="space-y-8">
-          {groups.map((group) => (
-            <div key={group.heading}>
-              <h3 className="sm:mb-2 mb-1 font-serif text-lg italic text-primary-dark">{group.heading}</h3>
-              {/* No overflow-hidden here: the edit form's dropdowns must not be clipped. */}
-              <ul className="divide-y divide-line rounded-2xl border border-line bg-white/60 shadow-soft">
-                {group.slots.map((slot) => (
-                  <SlotRow
-                    key={slot.id}
-                    slot={slot}
-                    editing={editingId === slot.id}
-                    booking={bookingId === slot.id}
-                    onBook={() => {
-                      setBookingId(slot.id);
-                      setEditingId(null);
-                      setCreating(false);
-                    }}
-                    onCancelBook={() => setBookingId(null)}
-                    onBooked={handleStaffBooked}
-                    onEdit={() => {
-                      setEditingId(slot.id);
-                      setBookingId(null);
-                      setCreating(false);
-                    }}
-                    onCancelEdit={() => setEditingId(null)}
-                    onSave={(payload) => handleUpdate(slot.id, payload)}
-                    onAskDelete={() => {
-                      setActionError(null);
-                      setDeleteTarget(slot);
-                    }}
+      {!loading && !error && totalCount > 0 && (
+        <div className="space-y-10 sm:space-y-12">
+          <section aria-label="Upcoming slots">
+            <SectionHeading title="Upcoming" count={upcoming.length} hint="Soonest first. These are the slots patients can see." />
+            {upcoming.length === 0 ? (
+              <EmptyState
+                icon={<CalendarIcon size={22} />}
+                title="No upcoming slots"
+                action={
+                  !creating && (
+                    <Button size="sm" onClick={() => setCreating(true)}>
+                      <PlusIcon size={16} /> New slot
+                    </Button>
+                  )
+                }
+              >
+                {activeProvider ? `${activeProvider} has no future slots. ` : "Every slot is in the past. "}Add a new one so patients can book.
+              </EmptyState>
+            ) : (
+              <>
+                {renderGroups(visibleUpcomingGroups, { past: false })}
+                <ShowMore
+                  shown={visibleUpcomingGroups.length}
+                  total={upcomingGroups.length}
+                  label="Show more days"
+                  onMore={() => setDayLimit((n) => n + DAYS_PER_PAGE)}
+                  onLess={dayLimit > DAYS_PER_PAGE ? () => setDayLimit(DAYS_PER_PAGE) : undefined}
+                />
+              </>
+            )}
+          </section>
+
+          {past.length > 0 && (
+            <section aria-label="Past slots">
+              <Disclosure
+                id="past-slots"
+                open={showPast}
+                onToggle={() => setShowPast((v) => !v)}
+                title="Past slots"
+                count={past.length}
+                hint="Most recent first. Booked past slots are kept as a record."
+              />
+              {showPast && (
+                <div id="past-slots" className="mt-5 animate-fade-up">
+                  {renderGroups(pastGroups, { past: true })}
+                  <ShowMore
+                    shown={Math.min(pastLimit, past.length)}
+                    total={past.length}
+                    unit="past slots"
+                    label="Show older"
+                    onMore={() => setPastLimit((n) => n + PAST_PER_PAGE)}
+                    onLess={pastLimit > PAST_PER_PAGE ? () => setPastLimit(PAST_PER_PAGE) : undefined}
                   />
-                ))}
-              </ul>
-            </div>
-          ))}
+                </div>
+              )}
+            </section>
+          )}
         </div>
       )}
 

@@ -29,6 +29,9 @@ Built for a free-tier deploy on Vercel + Neon.
   memory, because serverless instances don't share memory). Pagination uses a cursor based on
   a monotonic `seq` column rather than a timestamp, which avoids the millisecond vs
   microsecond precision mismatch between JS `Date` and Postgres.
+  `GET /bookings` also takes an optional `scope`: `upcoming` (confirmed, not yet started,
+  soonest first) or `past` (started or cancelled, most recent first). Scoped pages use a keyset
+  cursor on `(slot start, seq)`; without `scope` the original booking-order behaviour is unchanged.
 - **Level 5**: 5 attempts per email per minute, backed by a `booking_attempts` table.
   `Retry-After` is computed from the oldest attempt still inside the 60-second window.
 

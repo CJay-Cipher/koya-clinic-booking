@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { dayHeading, dayKey } from "../format.js";
+import { useNow, splitByTime, groupByDay, DAYS_PER_PAGE } from "../schedule.js";
+import { DayHeading, ShowMore } from "./ListControls.jsx";
 import BookingRow from "./BookingRow.jsx";
 import Select from "./Select.jsx";
 import Button from "./Button.jsx";
@@ -24,32 +25,18 @@ function SlotSkeleton() {
   );
 }
 
-// Re-renders every 30s so slots drop off the list when their start time passes.
-function useNow(intervalMs = 30000) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(t);
-  }, [intervalMs]);
-  return now;
-}
-
 export default function SlotList({ slots, loading, error, providers, provider, onProviderChange, onBooked, onRetry }) {
   const [openSlotId, setOpenSlotId] = useState(null);
+  const [dayLimit, setDayLimit] = useState(DAYS_PER_PAGE);
 
-  const now = useNow();
-  // Slots that have already started can't be booked, so they aren't shown.
-  const upcoming = useMemo(() => slots.filter((s) => new Date(s.start).getTime() > now), [slots, now]);
+  // A new provider filter starts again from the first page of days.
+  useEffect(() => setDayLimit(DAYS_PER_PAGE), [provider]);
 
-  const groups = useMemo(() => {
-    const map = new Map();
-    for (const slot of upcoming) {
-      const key = dayKey(slot.start);
-      if (!map.has(key)) map.set(key, { heading: dayHeading(slot.start), slots: [] });
-      map.get(key).slots.push(slot);
-    }
-    return [...map.values()];
-  }, [upcoming]);
+  const now = useNow(); // re-render every 30s so slots drop off when they start
+  // Slots that have already started can't be booked, so patients never see them.
+  const upcoming = useMemo(() => splitByTime(slots, now).upcoming, [slots, now]);
+  const groups = useMemo(() => groupByDay(upcoming), [upcoming]);
+  const visibleGroups = groups.slice(0, dayLimit);
 
   const providerOptions = [{ value: "", label: "All providers" }, ...providers.map((p) => ({ value: p, label: p }))];
   const openCount = upcoming.filter((s) => s.available).length;
@@ -112,10 +99,11 @@ export default function SlotList({ slots, loading, error, providers, provider, o
       )}
 
       {!loading && !error && groups.length > 0 && (
+        <>
         <div className="space-y-8">
-          {groups.map((group) => (
-            <div key={group.heading}>
-              <h3 className="sm:mb-2 mb-1 font-serif text-lg italic text-primary-dark">{group.heading}</h3>
+          {visibleGroups.map((group) => (
+            <div key={group.key}>
+              <DayHeading iso={group.slots[0].start} heading={group.heading} />
               <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-white/60 shadow-soft">
                 {group.slots.map((slot) => (
                   <BookingRow
@@ -130,6 +118,14 @@ export default function SlotList({ slots, loading, error, providers, provider, o
             </div>
           ))}
         </div>
+        <ShowMore
+          shown={visibleGroups.length}
+          total={groups.length}
+          label="Show more days"
+          onMore={() => setDayLimit((n) => n + DAYS_PER_PAGE)}
+          onLess={dayLimit > DAYS_PER_PAGE ? () => setDayLimit(DAYS_PER_PAGE) : undefined}
+        />
+        </>
       )}
     </section>
   );

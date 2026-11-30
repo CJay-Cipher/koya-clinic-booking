@@ -21,6 +21,59 @@ function decodeCursor(cursor) {
   }
 }
 
+// Optional ?scope= views, ordered by appointment time rather than booking
+// order. Without a scope, GET /bookings keeps its original seq ordering.
+//   upcoming: confirmed bookings whose slot hasn't started, soonest first
+//   past:     everything else (started or cancelled), most recent first
+const SCOPES = {
+  upcoming: {
+    where: "b.status = 'confirmed' AND s.start_time > now()",
+    order: "ASC",
+    cmp: ">",
+  },
+  past: {
+    where: "(b.status = 'cancelled' OR s.start_time <= now())",
+    order: "DESC",
+    cmp: "<",
+  },
+};
+
+async function handleScopedGet(req, res, emailLower, limit, scope) {
+  const params = [emailLower];
+  let cursorFilter = "";
+  if (req.query.cursor) {
+    const seq = decodeCursor(req.query.cursor);
+    if (!seq) return sendError(res, 400, "invalid cursor");
+    params.push(seq);
+    // Keyset on (start_time, seq). The cursor row's start_time is read from
+    // the database, so there is no JS/Postgres timestamp precision loss.
+    cursorFilter = `AND (s.start_time, b.seq) ${scope.cmp} (
+      SELECT s2.start_time, b2.seq FROM bookings b2 JOIN slots s2 ON s2.id = b2.slot_id WHERE b2.seq = $2
+    )`;
+  }
+  params.push(limit + 1);
+
+  const { rows } = await query(
+    `
+    SELECT b.id, b.seq, b.slot_id, b.name, b.email, b.status, b.created_at
+    FROM bookings b
+    JOIN slots s ON s.id = b.slot_id
+    WHERE b.email_lower = $1 AND ${scope.where}
+    ${cursorFilter}
+    ORDER BY s.start_time ${scope.order}, b.seq ${scope.order}
+    LIMIT $${params.length}
+    `,
+    params,
+  );
+
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  sendJson(res, 200, {
+    bookings: page.map(serializeBooking),
+    next_cursor: hasMore ? encodeCursor(page[page.length - 1]) : null,
+  });
+}
+
 async function handleGet(req, res) {
   const email = req.query && req.query.email;
   if (typeof email !== "string" || email.trim() === "") {
@@ -34,6 +87,12 @@ async function handleGet(req, res) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
       return sendError(res, 400, "limit must be an integer between 1 and 50");
     }
+  }
+
+  const scope = req.query && req.query.scope;
+  if (scope !== undefined && scope !== "") {
+    if (!SCOPES[scope]) return sendError(res, 400, "scope must be 'upcoming' or 'past'");
+    return handleScopedGet(req, res, email.trim().toLowerCase(), limit, SCOPES[scope]);
   }
 
   let cursorFilter = "";
